@@ -16,6 +16,7 @@ export DATABASE_URL=postgres://...
 npm run seed       # runs migrations + demo shop, 42 starter parts, 3 jobs
 npm run dev
 ```
+`npm start` also seeds an empty database when `SEED_ON_START=1`. Set `SEED_ON_START=0` to leave an empty Postgres database empty.
 Production style: `npm run build && npm start` (API serves `web/dist` on :3001). The service worker only registers in the production build.
 
 ## Scripts
@@ -29,3 +30,6 @@ Jobs list and day schedule; site visit capture (tap parts, qty, labor, photos, n
 
 ## Deploy on Railway (notes only)
 One service from this repo (uses `railway.json`: build `npm run build`, start `npm start`) plus the Postgres plugin. Set `DATABASE_URL=${{Postgres.DATABASE_URL}}`, `PUBLIC_URL`, and optionally `STRIPE_SECRET_KEY`. Run `npm run seed` once or set `SEED_ON_START=1` for the first boot. Migrations run on every start.
+
+## Deploy on Grok Build (test copy)
+`cursor-app.json` asks Grok Build for its own managed Postgres. The host injects `DATABASE_URL`; do not commit a connection string or point this app at another host's database. `npm run build` builds the Vite PWA, and `npm start` serves `web/dist` plus the API on `0.0.0.0:$PORT`. Migrations in `server/migrations` run on every start and are skipped once recorded in `schema_migrations`. The existing seed runs for an empty database when `SEED_ON_START=1` or when Grok Build sets `CURSOR_APP_ID`, and it does nothing if a shop already exists. Publish the app as public so plumbing and well shops use this app's own email and password sign-in.

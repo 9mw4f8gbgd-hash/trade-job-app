@@ -12,6 +12,8 @@ import { TRADES } from './catalog.js';
 import { rateLimit } from './rate.js';
 
 const app = express();
+// The host terminates TLS and forwards the original protocol.
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '15mb' }));
 const wrap = (fn) => (req, res) => fn(req, res).catch((e) => {
   const status = e.status || 500;
@@ -337,11 +339,27 @@ if (fs.existsSync(dist)) {
   app.get(/^\/(?!api).*/, (req, res) => res.sendFile(path.join(dist, 'index.html')));
 }
 
+// seed() is idempotent: it returns as soon as any shop exists.
+// Grok Build injects DATABASE_URL and CURSOR_APP_ID, not SEED_ON_START, so a
+// fresh managed database still gets the demo shop. SEED_ON_START=0 skips it.
+function shouldSeed() {
+  if (inMemory) return true;
+  if (process.env.SEED_ON_START === '0' || process.env.SEED_ON_START === 'false') return false;
+  return Boolean(process.env.SEED_ON_START || process.env.CURSOR_APP_ID || process.env.CURSOR_APP_DB_INSTALLATION_ID);
+}
+
 export async function start(port = process.env.PORT || 3001) {
   await connect();
   await migrate();
-  if (inMemory || process.env.SEED_ON_START) await seed();
-  return app.listen(port, () => console.log(`API on :${port}${inMemory ? ' (in-memory DB, set DATABASE_URL for Postgres)' : ''}`));
+  if (shouldSeed()) await seed();
+  const host = process.env.HOST || '0.0.0.0';
+  const server = app.listen(port, host);
+  await new Promise((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
+  console.log(`API on ${host}:${server.address().port}${inMemory ? ' (in-memory DB, set DATABASE_URL for Postgres)' : ''}`);
+  return server;
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) start();
 export default app;
