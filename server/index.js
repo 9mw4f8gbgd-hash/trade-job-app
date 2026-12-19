@@ -10,6 +10,7 @@ import { seed, seedShopParts } from './seed.js';
 import { parseLogo } from './logo.js';
 import { TRADES } from './catalog.js';
 import { rateLimit } from './rate.js';
+import { parseVisit } from './parse.js';
 
 const app = express();
 app.use(express.json({ limit: '15mb' }));
@@ -22,6 +23,26 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 const J = (s) => JSON.parse(s || '[]');
 const baseUrl = (req) => process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
 const getShop = (id) => one('SELECT * FROM shops WHERE id = $1', [id]);
+const money2 = (n) => Math.round(Number(n || 0) * 100) / 100;
+const daysSince = (value, now = Date.now()) => {
+  const t = new Date(value).getTime();
+  if (!Number.isFinite(t)) return 0;
+  return Math.max(0, Math.floor((now - t) / 864e5));
+};
+const recentNudge = (value) => value && (Date.now() - new Date(value).getTime()) < 7 * 864e5;
+async function requireOwner(req) {
+  const me = await one('SELECT role FROM users WHERE id = $1 AND shop_id = $2', [req.userId, req.shopId]);
+  if (!me || me.role === 'tech') throw fail(403, 'Only the shop owner can do that');
+  return me;
+}
+function methodTotals(rows) {
+  const by = { check: 0, cash: 0, venmo: 0, card: 0, other: 0 };
+  for (const r of rows) {
+    const key = by[r.paid_method] != null ? r.paid_method : 'other';
+    by[key] = money2(by[key] + Number(r.total || 0));
+  }
+  return by;
+}
 const publicShop = (shop) => ({ name: shop.name, logo: shop.logo || null });
 const money = (row) => row && { ...row, items: J(row.items), ...calc({ items: J(row.items), laborHours: row.labor_hours, hourlyRate: row.hourly_rate, taxRate: row.tax_rate }) };
 const withStatus = (inv) => inv && { ...money(inv), status: invoiceStatus(inv) };
@@ -220,6 +241,18 @@ function cleanUsedItems(list) {
   });
 }
 
+// ---- parse a spoken or typed visit note against this shop's catalog ----
+api.post('/visits/parse', wrap(async (req, res) => {
+  const text = String(req.body?.text || '').trim();
+  if (!text) throw fail(400, 'Say or type what you did on this visit');
+  const shop = await getShop(req.shopId);
+  const parts = await q(
+    `SELECT * FROM parts WHERE shop_id = $1 AND (COALESCE($2, 'both') = 'both' OR trade = 'both' OR trade = $2) ORDER BY name`,
+    [req.shopId, shop.trade],
+  );
+  res.json(await parseVisit(text, parts.map((p) => ({ ...p, price: Number(p.price) }))));
+}));
+
 // ---- site visits (idempotent by client_id so offline queue can retry safely) ----
 api.post('/visits', wrap(async (req, res) => {
   const b = req.body;
@@ -288,13 +321,132 @@ api.post('/invoices/:id/paid', wrap(async (req, res) => {
 // ---- money dashboard ----
 api.get('/money', wrap(async (req, res) => {
   const rows = await q('SELECT i.*, j.customer_name FROM invoices i JOIN jobs j ON j.id = i.job_id WHERE i.shop_id = $1 ORDER BY i.id DESC', [req.shopId]);
-  const invoices = rows.map((r) => ({ id: r.id, job_id: r.job_id, customer_name: r.customer_name, total: Number(r.total), due_date: r.due_date, status: invoiceStatus(r), paid_method: r.paid_method, paid_note: r.paid_note }));
+  const invoices = rows.map((r) => ({ id: r.id, job_id: r.job_id, customer_name: r.customer_name, total: Number(r.total), due_date: r.due_date, status: invoiceStatus(r), paid_method: r.paid_method, paid_note: r.paid_note, paid_at: r.paid_at, created_at: r.created_at }));
   const summary = {};
   for (const s of ['unpaid', 'viewed', 'overdue', 'paid']) {
     const list = invoices.filter((i) => i.status === s);
     summary[s] = { count: list.length, amount: Math.round(list.reduce((a, i) => a + i.total, 0) * 100) / 100 };
   }
-  res.json({ summary, invoices });
+  const paid = rows.filter((r) => r.paid_at);
+  const weekAgo = Date.now() - 7 * 864e5;
+  const weekPaid = paid.filter((r) => new Date(r.paid_at).getTime() >= weekAgo);
+  const unpaidRows = invoices.filter((i) => i.status !== 'paid');
+  const overdueRows = invoices.filter((i) => i.status === 'overdue');
+  const quotes = (await q(
+    `SELECT q.id, q.job_id, q.total, q.created_at, q.approved_at, j.customer_name
+     FROM quotes q JOIN jobs j ON j.id = q.job_id
+     WHERE q.shop_id = $1 AND q.approved_at IS NULL`,
+    [req.shopId],
+  )).filter((row) => !rows.some((inv) => inv.job_id === row.job_id));
+  const oldest = unpaidRows.slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at))[0] || null;
+  res.json({
+    summary,
+    invoices,
+    week: {
+      collected: money2(weekPaid.reduce((s, r) => s + Number(r.total), 0)),
+      by_method: methodTotals(weekPaid),
+    },
+    collected: {
+      total: money2(paid.reduce((s, r) => s + Number(r.total), 0)),
+      by_method: methodTotals(paid),
+    },
+    unpaid: { count: unpaidRows.length, amount: money2(unpaidRows.reduce((s, i) => s + i.total, 0)) },
+    overdue: { count: overdueRows.length, amount: money2(overdueRows.reduce((s, i) => s + i.total, 0)) },
+    quotes_waiting: { count: quotes.length, amount: money2(quotes.reduce((s, qrow) => s + Number(qrow.total), 0)) },
+    oldest_unpaid: oldest && {
+      customer_name: oldest.customer_name,
+      amount: oldest.total,
+      days: daysSince(oldest.created_at),
+      job_id: oldest.job_id,
+      invoice_id: oldest.id,
+    },
+  });
+}));
+
+function nudgeMessage({ shop, kind, customer, amount, url }) {
+  const who = customer || 'there';
+  if (kind === 'quote') {
+    return `Hi ${who}, this is ${shop}. Just checking in on the quote for ${fmtMoney(amount)}. You can review and approve it here: ${url}`;
+  }
+  return `Hi ${who}, this is ${shop}. Friendly reminder that the invoice for ${fmtMoney(amount)} is still open. You can view it here: ${url}`;
+}
+const fmtMoney = (n) => '$' + Number(n || 0).toFixed(2);
+
+async function listNudges(req) {
+  const shop = await getShop(req.shopId);
+  const origin = baseUrl(req);
+  const items = [];
+  const invoicedJobs = new Set((await q('SELECT job_id FROM invoices WHERE shop_id = $1', [req.shopId])).map((r) => r.job_id));
+  const quotes = (await q(
+    `SELECT q.*, j.customer_name, j.phone
+     FROM quotes q JOIN jobs j ON j.id = q.job_id
+     WHERE q.shop_id = $1 AND q.approved_at IS NULL`,
+    [req.shopId],
+  )).filter((row) => !invoicedJobs.has(row.job_id));
+  for (const row of quotes) {
+    if (daysSince(row.created_at) < 3) continue;
+    if (recentNudge(row.last_nudged_at)) continue;
+    const url = `${origin}/#/q/${row.token}`;
+    items.push({
+      kind: 'quote',
+      id: row.id,
+      job_id: row.job_id,
+      customer_name: row.customer_name,
+      phone: row.phone || '',
+      amount: Number(row.total),
+      url,
+      last_nudged_at: row.last_nudged_at || null,
+      nudged_days: row.last_nudged_at ? daysSince(row.last_nudged_at) : null,
+      message: nudgeMessage({ shop: shop.name, kind: 'quote', customer: row.customer_name, amount: row.total, url }),
+    });
+  }
+  const invoices = await q(
+    `SELECT i.*, j.customer_name, j.phone
+     FROM invoices i JOIN jobs j ON j.id = i.job_id
+     WHERE i.shop_id = $1 AND i.paid_at IS NULL`,
+    [req.shopId],
+  );
+  for (const row of invoices) {
+    if (recentNudge(row.last_nudged_at)) continue;
+    const url = `${origin}/#/i/${row.token}`;
+    items.push({
+      kind: 'invoice',
+      id: row.id,
+      job_id: row.job_id,
+      customer_name: row.customer_name,
+      phone: row.phone || '',
+      amount: Number(row.total),
+      url,
+      status: invoiceStatus(row),
+      last_nudged_at: row.last_nudged_at || null,
+      nudged_days: row.last_nudged_at ? daysSince(row.last_nudged_at) : null,
+      message: nudgeMessage({ shop: shop.name, kind: 'invoice', customer: row.customer_name, amount: row.total, url }),
+    });
+  }
+  return items;
+}
+
+api.get('/nudges', wrap(async (req, res) => {
+  await requireOwner(req);
+  res.json({ items: await listNudges(req) });
+}));
+api.post('/nudges', wrap(async (req, res) => {
+  await requireOwner(req);
+  const kind = req.body?.kind;
+  const id = Number(req.body?.id);
+  if (!['quote', 'invoice'].includes(kind) || !id) throw fail(400, 'Pick a quote or invoice to nudge');
+  if (kind === 'quote') {
+    const row = await one('SELECT * FROM quotes WHERE id = $1 AND shop_id = $2', [id, req.shopId]);
+    if (!row) throw fail(404, 'Quote not found');
+    if (recentNudge(row.last_nudged_at)) throw fail(409, 'Already nudged in the last 7 days');
+    const updated = await one('UPDATE quotes SET last_nudged_at = now() WHERE id = $1 AND shop_id = $2 RETURNING id, last_nudged_at', [id, req.shopId]);
+    return res.json(updated);
+  }
+  const row = await one('SELECT * FROM invoices WHERE id = $1 AND shop_id = $2', [id, req.shopId]);
+  if (!row) throw fail(404, 'Invoice not found');
+  if (recentNudge(row.last_nudged_at)) throw fail(409, 'Already nudged in the last 7 days');
+  const updated = await one('UPDATE invoices SET last_nudged_at = now() WHERE id = $1 AND shop_id = $2 RETURNING id, last_nudged_at', [id, req.shopId]);
+  res.json(updated);
 }));
 
 // ---- public customer links (no login) ----

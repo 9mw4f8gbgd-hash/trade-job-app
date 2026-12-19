@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { api, auth, saveVisit, queued, fmt, uid } from './api.js';
 import { localKey, startOfDay, addDays, addMonths, weekDays, monthGrid, sameDay, inMonth } from './dates.js';
 import { filterJobs } from './jobs.js';
+import { suggestMissedParts } from './suggest.js';
 
 const useHash = () => {
   const [h, setH] = useState(location.hash.slice(1) || '/');
@@ -321,6 +322,7 @@ function PartsUsed({ id, used, diff, onSaved }) {
           <input type="number" inputMode="decimal" value={i.qty} onChange={(e) => upd(k, { qty: e.target.value })} />
         </div>
       ))}
+      <MissedParts items={items} parts={parts} onAdd={(p) => setItems([...items, { name: p.name, price: p.price, qty: 1, used: true }])} />
       <div className="check">
         <select value={extra} onChange={(e) => setExtra(e.target.value)}><option value="">Add another part...</option>{parts.map((p) => <option key={p.id}>{p.name}</option>)}</select>
         <button onClick={add}>Add</button>
@@ -382,6 +384,19 @@ function Visit({ jobId }) {
   const shown = parts.filter((p) => p.name.toLowerCase().includes(search.toLowerCase()));
   const lines = Object.values(cart);
   const extras = lines.filter((i) => !parts.some((p) => p.name === i.name));
+  const applyParsed = (parsed) => {
+    setCart((c) => {
+      const next = { ...c };
+      for (const item of parsed.items || []) {
+        const prev = next[item.name];
+        next[item.name] = { name: item.name, price: prev ? prev.price : item.price, qty: (Number(prev?.qty) || 0) + Number(item.qty || 1) };
+      }
+      return next;
+    });
+    if (parsed.labor_hours != null && parsed.labor_hours !== '') setLabor(parsed.labor_hours);
+    const extraNote = [parsed.notes, parsed.follow_up_note && !String(parsed.notes || '').includes(parsed.follow_up_note) ? parsed.follow_up_note : ''].filter(Boolean).join('\n');
+    if (extraNote) setNotes((n) => (n ? n + '\n' + extraNote : extraNote));
+  };
   const editor = (i, cat) => (
     <div key={i.name} className="item-edit">
       <b>{i.name}</b>
@@ -395,6 +410,8 @@ function Visit({ jobId }) {
   return (
     <>
       <header><a href={`#/job/${jobId}`} className="back">Back</a><h1>Site visit</h1></header>
+      <SpeakVisit onApply={applyParsed} />
+      <MissedParts items={lines} parts={parts} onAdd={(p) => bump(p, 1)} />
       <input placeholder="Search parts" value={search} onChange={(e) => setSearch(e.target.value)} />
       {trade === 'plumbing' && <p className="muted">Plumbing parts</p>}
       {trade === 'well' && <p className="muted">Well services parts</p>}
@@ -434,6 +451,81 @@ function Visit({ jobId }) {
     </>
   );
 }
+function MissedParts({ items, parts, onAdd }) {
+  const suggestions = suggestMissedParts(items, parts);
+  if (!suggestions.length) return null;
+  return (
+    <section className="card nudge-chips">
+      <b>Did you use these?</b>
+      <p className="muted">Common extras for this job. Nothing is added until you tap.</p>
+      <div className="chips">
+        {suggestions.map((p) => (
+          <button key={p.name} type="button" className="chip" onClick={() => onAdd(p)}>+ {p.name} · {fmt(p.price)}</button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function SpeakVisit({ onApply }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [parsed, setParsed] = useState(null);
+  const [err, setErr] = useState('');
+  const recRef = React.useRef(null);
+  const Speech = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  const stop = () => { try { recRef.current && recRef.current.stop(); } catch { /* already stopped */ } setListening(false); };
+  const listen = () => {
+    if (!Speech) return;
+    if (listening) return stop();
+    const rec = new Speech();
+    rec.lang = 'en-US';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.onresult = (e) => {
+      const said = [...e.results].map((r) => r[0].transcript).join(' ').trim();
+      if (said) setText(said);
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+  const parse = async () => {
+    setErr('');
+    setBusy(true);
+    try { setParsed(await api('/visits/parse', { text })); } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
+  return (
+    <section className="card speak">
+      <h2>Speak the visit</h2>
+      <p className="muted">Tap Mic or use keyboard dictation. About 30 seconds is enough.</p>
+      <div className="speak-row">
+        <button type="button" className={'mic' + (listening ? ' on' : '')} onClick={listen} disabled={!Speech} aria-label={listening ? 'Stop listening' : 'Speak the visit'}>
+          {listening ? 'Listening…' : 'Mic'}
+        </button>
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Replaced 1hp submersible pump, 40-60 pressure switch, pitless adapter, 2.5 hours labor..." />
+      </div>
+      {!Speech && <p className="muted">This browser has no built-in speech button. Use the keyboard mic, or type the note.</p>}
+      <button type="button" className="big" disabled={busy || !text.trim()} onClick={parse}>{busy ? 'Reading note…' : 'Review visit note'}</button>
+      {err && <p className="msg">{err}</p>}
+      {parsed && (
+        <div className="review">
+          <b>Check this, then apply</b>
+          {(parsed.items || []).map((i) => <div key={i.name}>{i.qty} x {i.name} · {fmt(i.price)}</div>)}
+          {!(parsed.items || []).length && <p className="muted">No catalog parts matched. You can still apply labor and notes.</p>}
+          {parsed.labor_hours != null && <div>Labor: {parsed.labor_hours} hr</div>}
+          {parsed.follow_up_note && <p className="muted">Follow-up: {parsed.follow_up_note}</p>}
+          <button type="button" className="big green" onClick={() => onApply(parsed)}>Apply to visit</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 function readFile(file) {
   return new Promise((resolve, reject) => {
@@ -548,12 +640,77 @@ function Schedule() {
   );
 }
 
+const METHODS_SHOW = ['check', 'cash', 'venmo', 'card', 'other'];
+function MethodLine({ label, bag }) {
+  if (!bag) return null;
+  return (
+    <div className="method-line">
+      <b>{label}</b>
+      <div className="muted">{METHODS_SHOW.filter((m) => m === 'check' || m === 'cash' || m === 'venmo' || bag[m]).map((m) => `${cap(m)} ${fmt(bag[m] || 0)}`).join(' · ')}</div>
+    </div>
+  );
+}
+function smsHref(phone, body) {
+  const n = String(phone || '').replace(/[^\d+]/g, '');
+  return `sms:${n}?&body=${encodeURIComponent(body)}`;
+}
 function Money() {
-  const [d] = useLoad(() => api('/money'), []);
+  const [d, reload] = useLoad(() => api('/money'), []);
+  const [me] = useLoad(() => api('/me'), []);
+  const [nudges, setNudges] = useState(null);
+  const owner = me && me.user.role !== 'tech';
+  useEffect(() => {
+    if (!owner) { setNudges([]); return; }
+    api('/nudges').then((r) => setNudges(r.items || [])).catch(() => setNudges([]));
+  }, [owner]);
   if (!d) return <p>Loading...</p>;
+  const week = d.week || { collected: 0, by_method: {} };
+  const collected = d.collected || { total: 0, by_method: {} };
+  const sendNudge = async (row) => {
+    try {
+      await api('/nudges', { kind: row.kind, id: row.id });
+      setNudges((list) => (list || []).filter((x) => !(x.kind === row.kind && x.id === row.id)));
+      reload();
+    } catch (e) { alert(e.message); }
+  };
   return (
     <>
       <header><h1>Money</h1></header>
+      <section className="card summary">
+        <h2>This week</h2>
+        <div className="row"><span>Collected last 7 days</span><b>{fmt(week.collected)}</b></div>
+        <MethodLine label="By method" bag={week.by_method} />
+        <div className="row"><span>Collected total</span><b>{fmt(collected.total)}</b></div>
+        <MethodLine label="All-time methods" bag={collected.by_method} />
+        <div className="row"><span>Unpaid invoices</span><b>{fmt(d.unpaid?.amount || 0)}</b></div>
+        <div className="row"><span>Overdue invoices</span><b>{fmt(d.overdue?.amount || 0)}</b></div>
+        <div className="row"><span>Quotes waiting</span><b>{d.quotes_waiting?.count || 0} · {fmt(d.quotes_waiting?.amount || 0)}</b></div>
+        {d.oldest_unpaid ? (
+          <p className="muted">Oldest unpaid: {d.oldest_unpaid.customer_name} · {fmt(d.oldest_unpaid.amount)} · {d.oldest_unpaid.days} day(s)</p>
+        ) : <p className="muted">No unpaid invoices.</p>}
+      </section>
+      {owner && (
+        <section className="card">
+          <h2>Needs a nudge</h2>
+          <p className="muted">Quotes waiting more than 3 days, and unpaid invoices. Texts open in your Messages app. Nothing is sent automatically.</p>
+          {!nudges && <p>Loading...</p>}
+          {nudges && !nudges.length && <p className="muted">Nothing needs a nudge right now.</p>}
+          {(nudges || []).map((row) => (
+            <div key={row.kind + row.id} className="sub">
+              <div className="row">
+                <div><b>{row.customer_name}</b><div className="muted">{cap(row.kind)} · {fmt(row.amount)}</div></div>
+                {row.nudged_days != null && <span className="pill">Nudged {row.nudged_days}d ago</span>}
+              </div>
+              <p className="nudge-msg">{row.message}</p>
+              <div className="btns">
+                {row.phone ? <a className="btn" href={smsHref(row.phone, row.message)} onClick={() => sendNudge(row)}>Text reminder</a>
+                  : <button type="button" onClick={() => navigator.clipboard.writeText(row.message).then(() => sendNudge(row))}>Copy message</button>}
+                {row.phone && <button type="button" onClick={() => navigator.clipboard.writeText(row.message).then(() => alert('Message copied'))}>Copy message</button>}
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
       <div className="grid">
         {['unpaid', 'viewed', 'overdue', 'paid'].map((s) => (
           <div key={s} className={'stat ' + s}><small>{cap(s)}</small><b>{fmt(d.summary[s].amount)}</b><small>{d.summary[s].count} invoice(s)</small></div>

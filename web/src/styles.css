@@ -67,6 +67,19 @@ table { width: 100%; border-collapse: collapse; margin: 8px 0; } td { padding: 6
 .shop-head { margin-bottom: 8px; }
 .choice { display: block; width: 100%; margin: 8px 0; text-align: left; }
 .choice.on { background: #0b5394; color: #fff; }
+.speak textarea { min-height: 72px; }
+.speak-row { display: flex; gap: 8px; align-items: stretch; }
+.speak-row textarea { flex: 1; margin-top: 0; }
+.mic { width: 76px; min-height: 76px; margin: 0; font-weight: 700; background: #0b5394; color: #fff; }
+.mic.on { background: #b00020; border-color: #b00020; }
+.mic:disabled { opacity: .45; }
+.review { border-top: 1px solid #eee; margin-top: 8px; padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { margin: 0; min-height: 44px; padding: 8px 12px; }
+.nudge-chips { padding-bottom: 10px; }
+.summary .row { margin: 8px 0; }
+.method-line { margin: 4px 0 10px; }
+.nudge-msg { background: #f3f5f8; border-radius: 10px; padding: 10px; }
 @media print {
   .no-print, nav.bottom, .bar, .public button { display: none !important; }
   body { background: #fff; }

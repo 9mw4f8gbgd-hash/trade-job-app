@@ -22,10 +22,10 @@ Production style: `npm run build && npm start` (API serves `web/dist` on :3001).
 `dev`, `build`, `start`, `migrate`, `seed`, `test` (quote/invoice math + one end to end API test).
 
 ## Env vars
-See `.env.example`: `DATABASE_URL`, `PGSSL`, `PORT`, `PUBLIC_URL`, `STRIPE_SECRET_KEY`, `STRIPE_CURRENCY`, `RESEND_API_KEY`, `RESEND_FROM`, `SEED_ON_START`.
+See `.env.example`: `DATABASE_URL`, `PGSSL`, `PORT`, `PUBLIC_URL`, `STRIPE_SECRET_KEY`, `STRIPE_CURRENCY`, `RESEND_API_KEY`, `RESEND_FROM`, `SEED_ON_START`, `OPENAI_API_KEY`, `OPENAI_MODEL`.
 
 ## Features
-Jobs list and day schedule; site visit capture (tap parts, qty, labor, photos, notes) that queues offline and syncs (idempotent by client id); quote auto-drafted from visits with share link and customer Approve; parts used checklist with diff vs quote; invoice from parts used with share link; Mark Paid with method (Check, Cash, Venmo, Card, Other) plus check number or note; optional Stripe Checkout; Money dashboard (Unpaid, Viewed, Overdue, Paid). Links are never sent automatically.
+Jobs list and day schedule; site visit capture (tap parts, qty, labor, photos, notes) that queues offline and syncs (idempotent by client id); Speak the visit parses a typed or dictated note into catalog parts, labor, and notes for a 1-tap review; Did you use these? chips suggest missed consumables; quote auto-drafted from visits with share link and customer Approve; parts used checklist with diff vs quote; invoice from parts used with share link; Mark Paid with method (Check, Cash, Venmo, Card, Other) plus check number or note; optional Stripe Checkout; Money dashboard with a weekly summary and owner-only Needs a nudge reminders. Links and texts are never sent automatically.
 
 ## Deploy on Railway (notes only)
 One service from this repo (uses `railway.json`: build `npm run build`, start `npm start`) plus the Postgres plugin. Set `DATABASE_URL=${{Postgres.DATABASE_URL}}`, `PUBLIC_URL`, and optionally `STRIPE_SECRET_KEY`. Run `npm run seed` once or set `SEED_ON_START=1` for the first boot. Migrations run on every start.
